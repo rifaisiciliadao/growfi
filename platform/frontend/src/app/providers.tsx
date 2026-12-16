@@ -50,16 +50,22 @@ const sepoliaTransport = fallback(
   { rank: false, retryCount: 1 },
 );
 
+// Ethereum mainnet: prioritize verified CORS-enabled public RPCs that support
+// multicall/eth_call and eth_getTransactionReceipt without failing SSL or
+// immediate rate-limit errors. Keep per-endpoint retries short so viem fails
+// over promptly when one provider degrades.
 const mainnetTransport = fallback(
   [
     ...(process.env.NEXT_PUBLIC_MAINNET_RPC_URL
-      ? [http(process.env.NEXT_PUBLIC_MAINNET_RPC_URL, { retryCount: 3, retryDelay: 500, timeout: 10_000 })]
+      ? [http(process.env.NEXT_PUBLIC_MAINNET_RPC_URL, { retryCount: 2, retryDelay: 400, timeout: 8_000 })]
       : []),
-    http("https://ethereum-rpc.publicnode.com", { retryCount: 3, retryDelay: 500, timeout: 10_000 }),
-    http("https://eth.llamarpc.com", { retryCount: 3, retryDelay: 500, timeout: 10_000 }),
-    http("https://1rpc.io/eth", { retryCount: 3, retryDelay: 500, timeout: 10_000 }),
+    http("https://ethereum-rpc.publicnode.com", { retryCount: 2, retryDelay: 400, timeout: 8_000 }),
+    http("https://eth.drpc.org", { retryCount: 2, retryDelay: 400, timeout: 8_000 }),
+    http("https://mainnet.gateway.tenderly.co", { retryCount: 2, retryDelay: 400, timeout: 8_000 }),
+    http("https://eth-pokt.nodies.app", { retryCount: 2, retryDelay: 400, timeout: 8_000 }),
+    http("https://eth-mainnet.public.blastapi.io", { retryCount: 2, retryDelay: 400, timeout: 8_000 }),
   ],
-  { rank: false, retryCount: 1 },
+  { rank: false, retryCount: 2 },
 );
 
 // Local anvil (chainId 31337) — only enabled when NEXT_PUBLIC_CHAIN_ID points at it.

@@ -468,14 +468,25 @@
       "stakersTitle": "Stakers",
       "stakersCount": "{count, plural, one {# staker} other {# stakers}}",
       "stakersEmpty": "Ainda não há stakers ativos nesta campanha.",
-      "activePositions": "{count, plural, one {# posição ativa} other {# posições ativas}}"
+      "activePositions": "{count, plural, one {# posição ativa} other {# posições ativas}}",
+      "approvalReadyBody": "Aprovação confirmada on-chain. Clique em Fazer staking de ${symbol} abaixo para concluir.",
+      "stakeConfirmedBody": "Seu stake de ${symbol} agora está ativo on-chain e rendendo recompensas sazonais.",
+      "claimConfirmedBody": "Suas recompensas acumuladas foram enviadas para sua wallet.",
+      "unstakeConfirmedBody": "Sua posição foi removida do staking e devolvida para sua wallet.",
+      "restakeConfirmedBody": "Sua posição foi movida para a temporada atual.",
+      "approvingSig": "Assinar aprovação…",
+      "approvingChain": "Confirmando aprovação…",
+      "stakingSig": "Assinar stake…",
+      "stakingChain": "Confirmando stake…"
     },
     "activateCta": {
       "title": "Cap mínimo atingido — pronto para ativar",
       "body": "O mínimo on-chain foi atingido. Qualquer wallet conectada pode ativar a campanha e liberar o escrow da captação.",
       "cta": "Ativar campanha",
       "sig": "Assinar ativação…",
-      "chain": "Confirmando on-chain…"
+      "chain": "Confirmando on-chain…",
+      "confirmedTitle": "Campanha ativada",
+      "confirmedBody": "A campanha agora está Ativa on-chain e o escrow de captação foi liberado."
     },
     "sellBack": {
       "title": "Fila de revenda",
@@ -1129,7 +1140,8 @@
       "depositingSig": "Assinar depósito…",
       "depositingChain": "Confirmando depósito…",
       "depositConfirmed": "Depósito confirmado.",
-      "viewTx": "Ver tx"
+      "viewTx": "Ver tx",
+      "lifecycleConfirmedBody": "O estado on-chain da campanha foi atualizado."
     },
     "sidebar": {
       "stats": "Estatísticas",
@@ -1622,7 +1634,16 @@
     "setMinCapConfirmed": "Cap mínimo atualizado",
     "setMinCapFailed": "Atualização de cap mínimo falhou",
     "setMaxCapConfirmed": "Cap máximo atualizado",
-    "setMaxCapFailed": "Atualização de cap máximo falhou"
+    "setMaxCapFailed": "Atualização de cap máximo falhou",
+    "viewOnExplorer": "Ver transação",
+    "dismiss": "Fechar",
+    "unverifiedTitle": "Transação enviada — confirmação pendente",
+    "unverifiedBody": "O RPC da rede ainda não retornou o recibo. Verifique o explorador antes de tentar novamente para não enviar uma transação duplicada.",
+    "checkStatus": "Verificar estado on-chain",
+    "checkingStatus": "Verificando…",
+    "allowRetry": "Permitir nova tentativa mesmo assim",
+    "statusStillPending": "Ainda não confirmada on-chain. Verifique o link no explorador antes de enviar outra transação.",
+    "switchNetworkToContinue": "Mudar para {network}"
   },
   "landing": {
     "nav": {

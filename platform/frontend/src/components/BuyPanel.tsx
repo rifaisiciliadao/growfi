@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import {
   useAccount,
@@ -18,7 +18,15 @@ import { getEnabledTokens, resolveTokenAddress } from "@/contracts/tokens";
 import { erc20Abi } from "@/contracts/erc20";
 import { Spinner } from "./Spinner";
 import { useTxNotify } from "@/lib/useTxNotify";
+import { readContract } from "@wagmi/core";
+import { config } from "@/app/providers";
 import { waitForTx } from "@/lib/waitForTx";
+import {
+  confirmTxWithReconciliation,
+  isUserRejection,
+  shortenTxError,
+  TxStatusUnverifiedError,
+} from "@/lib/txLifecycle";
 import { txUrl } from "@/lib/explorer";
 import { useExpectedChain } from "@/lib/useExpectedChain";
 
@@ -46,6 +54,7 @@ interface Props {
   productUnit: string;
   /** Calendar year of the first reportable harvest (e.g. 2027). */
   firstHarvestYear: bigint;
+  onPurchased?: () => Promise<void> | void;
 }
 
 /**
@@ -129,7 +138,9 @@ export function BuyPanel({
   annualHarvest18,
   productUnit,
   firstHarvestYear,
+  onPurchased,
 }: Props) {
+  const inFlightRef = useRef(false);
   const t = useTranslations("detail.buy");
   const tn = useTranslations("network");
   const { address: user, isConnected } = useAccount();
@@ -353,20 +364,20 @@ export function BuyPanel({
   const hasEnoughBalance = balance >= requiredPayment;
 
   const handleError = (err: unknown) => {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (/user (rejected|denied)/i.test(msg)) {
+    if (isUserRejection(err)) {
       setStatus({ kind: "idle" });
     } else {
-      setStatus({ kind: "error", message: msg });
+      setStatus({ kind: "error", message: shortenTxError(err) });
     }
   };
 
   const handleApprove = async () => {
-    if (!selected) return;
+    if (!selected || !user || inFlightRef.current) return;
     if (isWrongChain) {
       await switchToExpectedChain();
       return;
     }
+    inFlightRef.current = true;
     try {
       setStatus({ kind: "approving-sig" });
       const approvalAmount = isClamped ? effectivePayment : parsedAmount;
@@ -378,14 +389,35 @@ export function BuyPanel({
         args: [campaignAddress, approvalAmount],
       });
       setStatus({ kind: "approving-chain" });
-      const r = await waitForTx(hash);
-      if (r.status !== "success") throw new Error("Approval reverted");
-      await refetchBalanceAllowance();
+      await confirmTxWithReconciliation({
+        hash,
+        waitReceipt: (txHash, signal) => waitForTx(txHash, { signal }),
+        verifyOnChain: async () => {
+          const currentAllowance = (await readContract(config, {
+            address: selected.address,
+            abi: erc20Abi,
+            chainId: WAGMI_CHAIN_ID,
+            functionName: "allowance",
+            args: [user, campaignAddress],
+          })) as bigint;
+          return currentAllowance >= approvalAmount;
+        },
+        onSynced: async () => {
+          await refetchBalanceAllowance();
+        },
+      });
       notify.success(tx("approvalConfirmed"), hash);
       setStatus({ kind: "idle" });
     } catch (err) {
-      handleError(err);
-      notify.error(tx("approvalFailed"), err);
+      if (err instanceof TxStatusUnverifiedError) {
+        setStatus({ kind: "error", message: tx("unverifiedBody") });
+        notify.info(tx("unverifiedTitle"), tx("unverifiedBody"));
+      } else {
+        handleError(err);
+        notify.error(tx("approvalFailed"), err);
+      }
+    } finally {
+      inFlightRef.current = false;
     }
   };
 
@@ -417,11 +449,13 @@ export function BuyPanel({
   };
 
   const handleBuy = async () => {
-    if (!selected) return;
+    if (!selected || inFlightRef.current) return;
     if (isWrongChain) {
       await switchToExpectedChain();
       return;
     }
+    const prevSupply = currentSupply;
+    inFlightRef.current = true;
     try {
       setStatus({ kind: "buying-sig" });
       const hash = await writeContractAsync({
@@ -432,15 +466,37 @@ export function BuyPanel({
         args: [selected.address, requiredPayment],
       });
       setStatus({ kind: "buying-chain" });
-      const r = await waitForTx(hash);
-      if (r.status !== "success") {
-        throw new Error("Purchase reverted on-chain");
-      }
+      await confirmTxWithReconciliation({
+        hash,
+        waitReceipt: (txHash, signal) => waitForTx(txHash, { signal }),
+        verifyOnChain: async () => {
+          const latestSupply = (await readContract(config, {
+            address: campaignAddress,
+            abi: campaignAbi,
+            chainId: WAGMI_CHAIN_ID,
+            functionName: "currentSupply",
+          })) as bigint;
+          return latestSupply > prevSupply;
+        },
+        onSynced: async () => {
+          await Promise.allSettled([
+            refetchBalanceAllowance(),
+            Promise.resolve(onPurchased?.()),
+          ]);
+        },
+      });
       notify.success(tx("buyConfirmed"), hash);
       setStatus({ kind: "success", hash });
     } catch (err) {
-      handleError(err);
-      notify.error(tx("buyFailed"), err);
+      if (err instanceof TxStatusUnverifiedError) {
+        setStatus({ kind: "error", message: tx("unverifiedBody") });
+        notify.info(tx("unverifiedTitle"), tx("unverifiedBody"));
+      } else {
+        handleError(err);
+        notify.error(tx("buyFailed"), err);
+      }
+    } finally {
+      inFlightRef.current = false;
     }
   };
 

@@ -57,7 +57,7 @@ export function useCampaignData(address: Address | undefined) {
           { address, abi: campaignAbi, chainId: WAGMI_CHAIN_ID, functionName: "harvestManager" },
         ]
       : [],
-    query: { enabled: !!address },
+    query: { enabled: !!address, refetchInterval: 15_000 },
   });
 }
 
@@ -73,7 +73,7 @@ export function useStakingData(vaultAddress: Address | undefined) {
           { address: vaultAddress, abi: stakingAbi, chainId: WAGMI_CHAIN_ID, functionName: "currentSeasonId" },
         ]
       : [],
-    query: { enabled: !!vaultAddress },
+    query: { enabled: !!vaultAddress, refetchInterval: 15_000 },
   });
 }
 

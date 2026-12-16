@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
@@ -13,7 +13,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import type { Address } from "viem";
 import { formatUnits } from "viem";
-import { useCampaignData } from "@/contracts/hooks";
+import { useCampaignData, useStakingData } from "@/contracts/hooks";
 import { abis, CHAIN_ID, getAddresses } from "@/contracts";
 import {
   campaignTokenConfigAbi,
@@ -101,8 +101,10 @@ export default function CampaignDetail({
   const campaignAddress = address as Address;
   const isValidAddress = /^0x[a-fA-F0-9]{40}$/.test(campaignAddress);
 
+  const queryClient = useQueryClient();
+
   // Read campaign state on-chain
-  const { data: campaignData } = useCampaignData(
+  const { data: campaignData, refetch: refetchCampaignData } = useCampaignData(
     isValidAddress ? campaignAddress : undefined,
   );
 
@@ -111,9 +113,8 @@ export default function CampaignDetail({
   type MaybeResult = { result?: unknown };
   const cd = campaignData as readonly MaybeResult[] | undefined;
   // Off-chain metadata: subgraph → registry URI → fetch JSON.
-  const { data: sgCampaign } = useSubgraphCampaign(
-    isValidAddress ? campaignAddress : undefined,
-  );
+  const { data: sgCampaign, refetch: refetchSubgraphCampaign } =
+    useSubgraphCampaign(isValidAddress ? campaignAddress : undefined);
 
   const sgStateIdx =
     sgCampaign?.state === "Active"
@@ -148,6 +149,29 @@ export default function CampaignDetail({
   const stakingVaultAddr =
     (cd?.[8]?.result as Address | undefined) ??
     (sgCampaign?.stakingVault as Address | undefined);
+  const { data: stakingData, refetch: refetchStakingData } =
+    useStakingData(stakingVaultAddr);
+  const sd = stakingData as readonly MaybeResult[] | undefined;
+  const liveTotalStaked =
+    (sd?.[0]?.result as bigint | undefined) ??
+    (sgCampaign ? BigInt(sgCampaign.totalStaked) : 0n);
+  const liveYieldRate =
+    (sd?.[1]?.result as bigint | undefined) ??
+    (sgCampaign ? BigInt(sgCampaign.currentYieldRate) : 0n);
+
+  const refreshCampaignState = useCallback(async () => {
+    await Promise.allSettled([
+      refetchCampaignData(),
+      refetchStakingData(),
+      refetchSubgraphCampaign(),
+      queryClient.invalidateQueries({ queryKey: ["subgraph"] }),
+    ]);
+  }, [
+    queryClient,
+    refetchCampaignData,
+    refetchStakingData,
+    refetchSubgraphCampaign,
+  ]);
   const harvestManagerAddr =
     (cd?.[9]?.result as Address | undefined) ??
     (sgCampaign?.harvestManager as Address | undefined);
@@ -303,6 +327,7 @@ export default function CampaignDetail({
             currentState={stateIdx}
             currentSupply={currentSupply}
             minCap={minCap}
+            onActivated={refreshCampaignState}
           />
         </div>
       )}
@@ -397,6 +422,7 @@ export default function CampaignDetail({
                         ? BigInt(sgCampaign.firstHarvestYear ?? "0")
                         : 0n
                     }
+                    onPurchased={refreshCampaignState}
                   />
                   <SellBackPanel
                     campaignAddress={campaignAddress}
@@ -449,6 +475,7 @@ export default function CampaignDetail({
               stakingVault={stakingVaultAddr}
               yieldToken={yieldTokenAddr}
               seasonDuration={sgCampaign ? BigInt(sgCampaign.seasonDuration) : 0n}
+              onMutated={refreshCampaignState}
             />
           )}
           {effectiveTab === "harvest" &&
@@ -483,6 +510,7 @@ export default function CampaignDetail({
                 currentState={stateIdx}
                 minProductClaim={BigInt(sgCampaign.minProductClaim)}
                 seasonDuration={BigInt(sgCampaign.seasonDuration)}
+                onCampaignChange={refreshCampaignState}
               />
             )}
         </div>
@@ -493,12 +521,8 @@ export default function CampaignDetail({
               pricePerToken={pricePerToken}
               maxCap={maxCap}
               currentSupply={currentSupply}
-              totalStaked={
-                sgCampaign ? BigInt(sgCampaign.totalStaked) : 0n
-              }
-              currentYieldRate={
-                sgCampaign ? BigInt(sgCampaign.currentYieldRate) : 0n
-              }
+              totalStaked={liveTotalStaked}
+              currentYieldRate={liveYieldRate}
             />
             {sgCampaign && (
               <ProductiveAssetCard
