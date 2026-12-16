@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { useQueryClient } from "@tanstack/react-query";
+import { readContract } from "@wagmi/core";
 import {
   useAccount,
   useReadContract,
@@ -67,10 +68,19 @@ import {
 } from "@/lib/api";
 import type { CampaignMetadata } from "@/lib/metadata";
 import { EcommerceModuleManager } from "./EcommerceShopPanel";
+import { config } from "@/app/providers";
 import { Spinner } from "./Spinner";
+import { TxConfirmedBanner, TxUnverifiedBanner } from "./TxFeedbackBanner";
 import { RichTextEditor } from "./RichTextEditor";
 import { useTxNotify } from "@/lib/useTxNotify";
+import { useExpectedChain } from "@/lib/useExpectedChain";
 import { waitForTx } from "@/lib/waitForTx";
+import {
+  confirmTxWithReconciliation,
+  isUserRejection,
+  shortenTxError,
+  TxStatusUnverifiedError,
+} from "@/lib/txLifecycle";
 import { addressUrl, txUrl } from "@/lib/explorer";
 import {
   hasRichTextContent,
@@ -89,6 +99,7 @@ interface Props {
   currentState: number;
   minProductClaim: bigint;
   seasonDuration: bigint;
+  onCampaignChange?: () => Promise<void> | void;
 }
 
 type ManageTab =
@@ -148,6 +159,7 @@ export function ProducerManagePanel({
   currentState,
   minProductClaim,
   seasonDuration,
+  onCampaignChange,
 }: Props) {
   const t = useTranslations("detail.manage");
   const [activeTab, setActiveTab] = useState<ManageTab>("info");
@@ -234,7 +246,12 @@ export function ProducerManagePanel({
                 currentState={currentState}
                 seasons={seasons ?? []}
                 seasonDuration={seasonDuration}
-                onChange={() => refetchSeasons()}
+                onChange={async () => {
+                  await Promise.allSettled([
+                    refetchSeasons(),
+                    Promise.resolve(onCampaignChange?.()),
+                  ]);
+                }}
               />
               {pendingReport.length > 0 && (
                 <section className="mt-6">
@@ -2603,6 +2620,8 @@ function resolveLower(token: KnownToken): string {
  * Each action uses the same imperative sig→chain→refetch pattern as the rest
  * of the app so the producer never sees a stuck spinner.
  */
+type LifecycleActionKind = "activate" | "startSeason" | "endSeason" | "endCampaign";
+
 function LifecycleSection({
   campaignAddress,
   stakingVault,
@@ -2616,20 +2635,24 @@ function LifecycleSection({
   currentState: number;
   seasons: SubgraphSeason[];
   seasonDuration: bigint;
-  onChange: () => void;
+  onChange: () => Promise<void> | void;
 }) {
   const t = useTranslations("detail.manage");
   const tx = useTranslations("tx");
   const notify = useTxNotify();
+  const { expectedChain, isSwitching, isWrongChain, switchToExpectedChain } =
+    useExpectedChain();
   const { writeContractAsync } = useWriteContract();
+  const inFlightRef = useRef(false);
 
   const { data: currentSeasonIdRaw, refetch: refetchSeasonId } =
     useReadContract({
       address: stakingVault,
       abi: abis.StakingVault as never,
+      chainId: WAGMI_CHAIN_ID,
       functionName: "currentSeasonId",
       query: { refetchInterval: 15_000 },
-    }) as { data: bigint | undefined; refetch: () => void };
+    }) as { data: bigint | undefined; refetch: () => Promise<unknown> };
 
   const currentSeasonId = currentSeasonIdRaw ?? 0n;
 
@@ -2650,6 +2673,7 @@ function LifecycleSection({
     useReadContract({
       address: stakingVault,
       abi: abis.StakingVault as never,
+      chainId: WAGMI_CHAIN_ID,
       functionName: "seasons",
       args: currentSeasonId > 0n ? [currentSeasonId] : undefined,
       query: { enabled: currentSeasonId > 0n, refetchInterval: 15_000 },
@@ -2665,22 +2689,22 @@ function LifecycleSection({
             boolean, // 6 existed
           ]
         | undefined;
-      refetch: () => void;
+      refetch: () => Promise<unknown>;
     };
   const hasActiveSeason = !!currentSeasonOnChain?.[5];
   const onChainStartTs = currentSeasonOnChain?.[0]
     ? Number(currentSeasonOnChain[0])
     : 0;
 
-  // Live reads of supply + caps: activateCampaign reverts with
-  // MinCapNotReached when currentSupply < minCap, so the producer needs to
-  // see the real gap before clicking (the on-chain check is the truth; the
-  // subgraph would be stale right after a buy).
+  // Live reads of supply + caps + state: activateCampaign reverts with
+  // MinCapNotReached when currentSupply < minCap, and state must refresh
+  // immediately on-chain after activate/endCampaign without waiting for reload.
   const { data: capsData, refetch: refetchCaps } = useReadContracts({
     contracts: [
-      { address: campaignAddress, abi: campaignAbi, functionName: "currentSupply" },
-      { address: campaignAddress, abi: campaignAbi, functionName: "minCap" },
-      { address: campaignAddress, abi: campaignAbi, functionName: "maxCap" },
+      { address: campaignAddress, abi: campaignAbi, chainId: WAGMI_CHAIN_ID, functionName: "currentSupply" },
+      { address: campaignAddress, abi: campaignAbi, chainId: WAGMI_CHAIN_ID, functionName: "minCap" },
+      { address: campaignAddress, abi: campaignAbi, chainId: WAGMI_CHAIN_ID, functionName: "maxCap" },
+      { address: campaignAddress, abi: campaignAbi, chainId: WAGMI_CHAIN_ID, functionName: "state" },
     ] as never,
     query: { refetchInterval: 15_000 },
   });
@@ -2690,6 +2714,10 @@ function LifecycleSection({
     (capResults[0]?.result as bigint | undefined) ?? 0n;
   const minCap = (capResults[1]?.result as bigint | undefined) ?? 0n;
   const maxCap = (capResults[2]?.result as bigint | undefined) ?? 0n;
+  const effectiveState =
+    capResults[3]?.result !== undefined
+      ? Number(capResults[3].result)
+      : currentState;
   const minCapReached = minCap > 0n && currentSupply >= minCap;
   const capProgress =
     minCap > 0n ? Number((currentSupply * 100n) / minCap) : 0;
@@ -2704,45 +2732,191 @@ function LifecycleSection({
 
   const [pendingAction, setPendingAction] = useState<
     | null
-    | { action: "activate" | "startSeason" | "endSeason" | "endCampaign"; phase: "sig" | "chain" }
+    | { action: LifecycleActionKind; phase: "sig" | "chain" }
   >(null);
+  const [lastConfirmed, setLastConfirmed] = useState<{
+    action: LifecycleActionKind;
+    hash: `0x${string}`;
+  } | null>(null);
+  const [unverifiedAction, setUnverifiedAction] = useState<{
+    action: LifecycleActionKind;
+    hash: `0x${string}`;
+    verifyOnChain: () => Promise<boolean>;
+  } | null>(null);
+  const [checkingStatus, setCheckingStatus] = useState(false);
+  const [unverifiedNote, setUnverifiedNote] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const refetchAllLifecycle = useCallback(async () => {
+    await Promise.allSettled([
+      Promise.resolve(onChange()),
+      refetchSeasonId(),
+      refetchCurrentSeason(),
+      refetchCaps(),
+    ]);
+  }, [onChange, refetchCaps, refetchCurrentSeason, refetchSeasonId]);
+
+  const buildVerifyOnChain = (
+    action: LifecycleActionKind,
+    prevSeasonId: bigint,
+  ): (() => Promise<boolean>) => {
+    if (action === "activate") {
+      return async () => {
+        const stateRaw = await readContract(config, {
+          address: campaignAddress,
+          abi: campaignAbi,
+          chainId: WAGMI_CHAIN_ID,
+          functionName: "state",
+        });
+        return Number(stateRaw ?? 0) !== 0;
+      };
+    }
+    if (action === "endCampaign") {
+      return async () => {
+        const stateRaw = await readContract(config, {
+          address: campaignAddress,
+          abi: campaignAbi,
+          chainId: WAGMI_CHAIN_ID,
+          functionName: "state",
+        });
+        return Number(stateRaw ?? 0) === 3;
+      };
+    }
+    if (action === "startSeason") {
+      return async () => {
+        const latestId = (await readContract(config, {
+          address: stakingVault,
+          abi: abis.StakingVault as never,
+          chainId: WAGMI_CHAIN_ID,
+          functionName: "currentSeasonId",
+        })) as bigint;
+        if (latestId <= prevSeasonId) return false;
+        const season = (await readContract(config, {
+          address: stakingVault,
+          abi: abis.StakingVault as never,
+          chainId: WAGMI_CHAIN_ID,
+          functionName: "seasons",
+          args: [latestId],
+        })) as readonly [bigint, bigint, bigint, bigint, bigint, boolean, boolean];
+        return Boolean(season?.[5]);
+      };
+    }
+    return async () => {
+      if (prevSeasonId === 0n) return false;
+      const season = (await readContract(config, {
+        address: stakingVault,
+        abi: abis.StakingVault as never,
+        chainId: WAGMI_CHAIN_ID,
+        functionName: "seasons",
+        args: [prevSeasonId],
+      })) as readonly [bigint, bigint, bigint, bigint, bigint, boolean, boolean];
+      return season?.[5] === false;
+    };
+  };
+
+  useEffect(() => {
+    if (!unverifiedAction) return;
+    const confirmed =
+      (unverifiedAction.action === "activate" && effectiveState !== 0) ||
+      (unverifiedAction.action === "endCampaign" && effectiveState === 3) ||
+      (unverifiedAction.action === "startSeason" && hasActiveSeason) ||
+      (unverifiedAction.action === "endSeason" && !hasActiveSeason);
+    if (confirmed) {
+      const { action, hash } = unverifiedAction;
+      setUnverifiedAction(null);
+      setUnverifiedNote(null);
+      setLastConfirmed({ action, hash });
+      notify.success(tx(`${action}Confirmed`), hash);
+      void refetchAllLifecycle();
+    }
+  }, [effectiveState, hasActiveSeason, notify, refetchAllLifecycle, tx, unverifiedAction]);
+
+  const handleCheckUnverified = async () => {
+    if (!unverifiedAction || checkingStatus) return;
+    setCheckingStatus(true);
+    setUnverifiedNote(null);
+    try {
+      const confirmed = await unverifiedAction.verifyOnChain();
+      await refetchAllLifecycle();
+      if (confirmed) {
+        const { action, hash } = unverifiedAction;
+        setUnverifiedAction(null);
+        setLastConfirmed({ action, hash });
+        notify.success(tx(`${action}Confirmed`), hash);
+      } else {
+        setUnverifiedNote(tx("statusStillPending"));
+      }
+    } catch {
+      setUnverifiedNote(tx("statusStillPending"));
+    } finally {
+      setCheckingStatus(false);
+    }
+  };
 
   const runAction = async (
-    action: "activate" | "startSeason" | "endSeason" | "endCampaign",
+    action: LifecycleActionKind,
     args: Parameters<typeof writeContractAsync>[0],
   ) => {
+    if (inFlightRef.current || pendingAction !== null || unverifiedAction !== null) {
+      return;
+    }
+    if (isWrongChain) {
+      try {
+        await switchToExpectedChain();
+      } catch (err) {
+        if (!isUserRejection(err)) setActionError(shortenTxError(err));
+      }
+      return;
+    }
+
+    const prevSeasonId = currentSeasonId;
+    const verifyOnChain = buildVerifyOnChain(action, prevSeasonId);
+    inFlightRef.current = true;
+    setActionError(null);
+    setLastConfirmed(null);
+    setUnverifiedNote(null);
     setPendingAction({ action, phase: "sig" });
     try {
-      const hash = await writeContractAsync(args);
+      const hash = await writeContractAsync({
+        ...args,
+        chainId: WAGMI_CHAIN_ID,
+      });
       setPendingAction({ action, phase: "chain" });
-      const r = await waitForTx(hash);
-      if (r.status !== "success") throw new Error("Transaction reverted");
-      onChange();
-      refetchSeasonId();
-      refetchCurrentSeason();
-      refetchCaps();
+      await confirmTxWithReconciliation({
+        hash,
+        waitReceipt: (txHash, signal) => waitForTx(txHash, { signal }),
+        verifyOnChain,
+        onSynced: refetchAllLifecycle,
+      });
+      setLastConfirmed({ action, hash });
       notify.success(tx(`${action}Confirmed`), hash);
     } catch (err) {
-      // Toast (via useTxNotify) surfaces the user-friendly message; raw
-      // viem revert dumps inline are unreadable ("+Qrw") and we drop them.
-      notify.error(tx(`${action}Failed`), err);
+      if (err instanceof TxStatusUnverifiedError) {
+        setUnverifiedAction({ action, hash: err.hash, verifyOnChain });
+        setActionError(null);
+        notify.info(tx("unverifiedTitle"), tx("unverifiedBody"));
+      } else if (!isUserRejection(err)) {
+        setActionError(shortenTxError(err));
+        notify.error(tx(`${action}Failed`), err);
+      }
       console.error(err);
     } finally {
+      inFlightRef.current = false;
       setPendingAction(null);
     }
   };
 
   const busyAction = pendingAction?.action ?? null;
-  const anyBusy = pendingAction !== null;
+  const anyBusy = pendingAction !== null || unverifiedAction !== null || isSwitching;
 
   const stateKey =
-    (["funding", "active", "buyback", "ended"] as const)[currentState] ??
+    (["funding", "active", "buyback", "ended"] as const)[effectiveState] ??
     "funding";
 
   const nextSeasonId = currentSeasonId + 1n;
 
   const actions: Array<{
-    action: "activate" | "startSeason" | "endSeason" | "endCampaign";
+    action: LifecycleActionKind;
     label: string;
     sigLabel: string;
     chainLabel: string;
@@ -2760,7 +2934,7 @@ function LifecycleSection({
       label: t("actions.activate"),
       sigLabel: t("actions.activateSig"),
       chainLabel: t("actions.activateChain"),
-      show: currentState === 0,
+      show: effectiveState === 0,
       canRun: minCapReached,
       blockedHint: t("actions.activateBlocked", {
         progress: Math.min(capProgress, 100),
@@ -2785,7 +2959,7 @@ function LifecycleSection({
       label: t("actions.startSeason", { id: nextSeasonId.toString() }),
       sigLabel: t("actions.startSeasonSig"),
       chainLabel: t("actions.startSeasonChain"),
-      show: currentState === 1 && !hasActiveSeason,
+      show: effectiveState === 1 && !hasActiveSeason,
       canRun: true,
       variant: "primary",
       hint: t("actions.startSeasonHint"),
@@ -2800,7 +2974,7 @@ function LifecycleSection({
       label: t("actions.endSeason", { id: currentSeasonId.toString() }),
       sigLabel: t("actions.endSeasonSig"),
       chainLabel: t("actions.endSeasonChain"),
-      show: currentState === 1 && hasActiveSeason,
+      show: effectiveState === 1 && hasActiveSeason,
       canRun: true,
       variant: seasonElapsed ? "primary" : "outline",
       hint: seasonElapsed
@@ -2817,7 +2991,7 @@ function LifecycleSection({
       label: t("actions.endCampaign"),
       sigLabel: t("actions.endCampaignSig"),
       chainLabel: t("actions.endCampaignChain"),
-      show: currentState === 1,
+      show: effectiveState === 1,
       canRun: true,
       variant: "danger",
       hint: t("actions.endCampaignHint"),
@@ -2852,7 +3026,7 @@ function LifecycleSection({
                 {t("seasonRunning", { id: currentSeasonId.toString() })}
               </span>
             )}
-            {!hasActiveSeason && currentSeasonId > 0n && currentState === 1 && (
+            {!hasActiveSeason && currentSeasonId > 0n && effectiveState === 1 && (
               <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold uppercase tracking-wider bg-surface-container-high text-on-surface-variant">
                 {t("lastSeason", { id: currentSeasonId.toString() })}
               </span>
@@ -2869,6 +3043,36 @@ function LifecycleSection({
         </a>
       </div>
 
+      {lastConfirmed && (
+        <TxConfirmedBanner
+          title={tx(`${lastConfirmed.action}Confirmed`)}
+          body={t("lifecycleConfirmedBody")}
+          hash={lastConfirmed.hash}
+          onDismiss={() => setLastConfirmed(null)}
+          className="mb-4"
+        />
+      )}
+
+      {unverifiedAction && (
+        <TxUnverifiedBanner
+          hash={unverifiedAction.hash}
+          checking={checkingStatus}
+          statusNote={unverifiedNote}
+          onCheckStatus={handleCheckUnverified}
+          onAllowRetry={() => {
+            setUnverifiedAction(null);
+            setUnverifiedNote(null);
+          }}
+          className="mb-4"
+        />
+      )}
+
+      {actionError && (
+        <div className="bg-red-50 border border-red-200 text-error rounded-xl p-3 mb-4 text-xs break-words">
+          {actionError}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         {actions
           .filter((a) => a.show)
@@ -2879,8 +3083,10 @@ function LifecycleSection({
               ? phase === "sig"
                 ? a.sigLabel
                 : a.chainLabel
-              : a.label;
-            const disabled = anyBusy || !a.canRun;
+              : isWrongChain
+                ? tx("switchNetworkToContinue", { network: expectedChain.name })
+                : a.label;
+            const disabled = anyBusy || (!isWrongChain && !a.canRun);
             const hintText =
               !a.canRun && a.blockedHint ? a.blockedHint : a.hint;
             return (

@@ -468,14 +468,25 @@
       "stakersTitle": "Staker",
       "stakersCount": "{count, plural, one {# staker} other {# staker}}",
       "stakersEmpty": "Nessuno staker attivo su questa campagna.",
-      "activePositions": "{count, plural, one {# posizione attiva} other {# posizioni attive}}"
+      "activePositions": "{count, plural, one {# posizione attiva} other {# posizioni attive}}",
+      "approvalReadyBody": "Approvazione confermata on-chain. Clicca Stake ${symbol} qui sotto per completare lo staking.",
+      "stakeConfirmedBody": "Il tuo stake di ${symbol} è ora attivo on-chain e sta maturando il rendimento stagionale.",
+      "claimConfirmedBody": "I rendimenti maturati sono stati inviati al tuo wallet.",
+      "unstakeConfirmedBody": "La tua posizione è stata rimossa dallo staking e restituita al wallet.",
+      "restakeConfirmedBody": "La tua posizione è stata spostata nella stagione corrente.",
+      "approvingSig": "Firma approvazione…",
+      "approvingChain": "Conferma approvazione…",
+      "stakingSig": "Firma stake…",
+      "stakingChain": "Conferma stake…"
     },
     "activateCta": {
       "title": "Cap minimo raggiunto — pronta per l'attivazione",
       "body": "Il minimo on-chain è stato raggiunto. Qualsiasi wallet connesso può attivare la campagna e sbloccare l'escrow della raccolta.",
       "cta": "Attiva campagna",
       "sig": "Firma attivazione…",
-      "chain": "Confermo on-chain…"
+      "chain": "Confermo on-chain…",
+      "confirmedTitle": "Campagna attivata",
+      "confirmedBody": "La campagna è ora Attiva on-chain e l'escrow della raccolta è stato sbloccato."
     },
     "sellBack": {
       "title": "Coda di riacquisto",
@@ -1129,7 +1140,8 @@
       "depositingSig": "Firma deposito…",
       "depositingChain": "Confermo deposito on-chain…",
       "depositConfirmed": "Deposito confermato.",
-      "viewTx": "Vedi tx"
+      "viewTx": "Vedi tx",
+      "lifecycleConfirmedBody": "Lo stato on-chain della campagna è stato aggiornato."
     },
     "sidebar": {
       "stats": "Statistiche",
@@ -1622,7 +1634,16 @@
     "setMinCapConfirmed": "Cap minimo aggiornato",
     "setMinCapFailed": "Aggiornamento cap minimo fallito",
     "setMaxCapConfirmed": "Cap massimo aggiornato",
-    "setMaxCapFailed": "Aggiornamento cap massimo fallito"
+    "setMaxCapFailed": "Aggiornamento cap massimo fallito",
+    "viewOnExplorer": "Vedi transazione",
+    "dismiss": "Chiudi",
+    "unverifiedTitle": "Transazione inviata — conferma in attesa",
+    "unverifiedBody": "L'RPC di rete non ha ancora restituito la ricevuta. Controlla sull'explorer prima di riprovare per evitare di inviare una seconda transazione.",
+    "checkStatus": "Controlla stato on-chain",
+    "checkingStatus": "Controllo…",
+    "allowRetry": "Consenti comunque un nuovo invio",
+    "statusStillPending": "Non risulta ancora confermata on-chain. Verifica il link sull'explorer prima di riprovare.",
+    "switchNetworkToContinue": "Passa a {network}"
   },
   "landing": {
     "nav": {
@@ -2006,53 +2027,53 @@
         "hintTestnet": "Attività di campagne e treasury arrivano dal subgraph Sepolia."
       }
     },
-      "thesis": {
-        "kicker": "Tesi d’investimento",
-        "title": "Il capitale circolante agricolo è ancora offline. GrowFi rende investibili on-chain asset produttivi reali.",
-        "items": {
-          "market": "I piccoli e medi produttori hanno bisogno di capitale stagionale prima del raccolto, mentre gli investitori cercano esposizione trasparente ad asset produttivi reali.",
-          "protocol": "GrowFi trasforma ogni raccolto in una campagna on-chain verificabile con escrow USDC, refund, staking yield, moduli di repayment e settlement del raccolto.",
-          "distribution": "Il primo wedge è la Sicilia: colture ad alto valore, brand territoriali forti e una rete di produttori che può lanciare campagne di produzione una alla volta."
-        }
+    "thesis": {
+      "kicker": "Tesi d’investimento",
+      "title": "Il capitale circolante agricolo è ancora offline. GrowFi rende investibili on-chain asset produttivi reali.",
+      "items": {
+        "market": "I piccoli e medi produttori hanno bisogno di capitale stagionale prima del raccolto, mentre gli investitori cercano esposizione trasparente ad asset produttivi reali.",
+        "protocol": "GrowFi trasforma ogni raccolto in una campagna on-chain verificabile con escrow USDC, refund, staking yield, moduli di repayment e settlement del raccolto.",
+        "distribution": "Il primo wedge è la Sicilia: colture ad alto valore, brand territoriali forti e una rete di produttori che può lanciare campagne di produzione una alla volta."
+      }
+    },
+    "fees": {
+      "kicker": "Economics protocollo",
+      "title": "La tabella fee è esplicita per flusso.",
+      "body": "GrowFi non ha una fee generica unica al 2%. Acquisti primari di campagna, settlement harvest, repayment ed ecommerce sono flussi separati con meccaniche separate.",
+      "headers": {
+        "flow": "Flusso",
+        "percent": "Aliquota",
+        "applies": "Quando si applica",
+        "route": "Destinazione / nota"
       },
-      "fees": {
-        "kicker": "Economics protocollo",
-        "title": "La tabella fee è esplicita per flusso.",
-        "body": "GrowFi non ha una fee generica unica al 2%. Acquisti primari di campagna, settlement harvest, repayment ed ecommerce sono flussi separati con meccaniche separate.",
-        "headers": {
-          "flow": "Flusso",
-          "percent": "Aliquota",
-          "applies": "Quando si applica",
-          "route": "Destinazione / nota"
+      "rows": {
+        "campaignBuy": {
+          "flow": "Acquisto campagna",
+          "percent": "3%",
+          "applies": "Ogni acquisto primario via Campaign.buy.",
+          "route": "Va al FeeSplitter; la campagna riceve il 97% netto."
         },
-        "rows": {
-          "campaignBuy": {
-            "flow": "Acquisto campagna",
-            "percent": "3%",
-            "applies": "Ogni acquisto primario via Campaign.buy.",
-            "route": "Va al FeeSplitter; la campagna riceve il 97% netto."
-          },
-          "harvestDeposit": {
-            "flow": "Deposito USDC harvest",
-            "percent": "2%",
-            "applies": "Depositi del produttore per il settlement del raccolto.",
-            "route": "2% al FeeSplitter, 98% al pool holder."
-          },
-          "repayment": {
-            "flow": "Rimborso repayment",
-            "percent": "2%",
-            "applies": "Payout di uscita anticipata dal modulo repayment.",
-            "route": "Dedotta dal payout lordo prima del netto all'holder."
-          },
-          "ecommerce": {
-            "flow": "Shop / ecommerce",
-            "percent": "3%",
-            "applies": "Ogni acquisto SKU on-chain.",
-            "route": "Impostazione globale dalla factory; il produttore non può modificarla."
-          }
+        "harvestDeposit": {
+          "flow": "Deposito USDC harvest",
+          "percent": "2%",
+          "applies": "Depositi del produttore per il settlement del raccolto.",
+          "route": "2% al FeeSplitter, 98% al pool holder."
+        },
+        "repayment": {
+          "flow": "Rimborso repayment",
+          "percent": "2%",
+          "applies": "Payout di uscita anticipata dal modulo repayment.",
+          "route": "Dedotta dal payout lordo prima del netto all'holder."
+        },
+        "ecommerce": {
+          "flow": "Shop / ecommerce",
+          "percent": "3%",
+          "applies": "Ogni acquisto SKU on-chain.",
+          "route": "Impostazione globale dalla factory; il produttore non può modificarla."
         }
-      },
-      "milestones": {
+      }
+    },
+    "milestones": {
       "kicker": "Cosa è live",
       "title": "La storia investitori ora è un rollout di produzione su mainnet.",
       "titleTestnet": "La storia investitori si può testare end-to-end su Sepolia.",

@@ -468,14 +468,25 @@
       "stakersTitle": "Stakers",
       "stakersCount": "{count, plural, one {# staker} other {# stakers}}",
       "stakersEmpty": "No active stakers on this campaign yet.",
-      "activePositions": "{count, plural, one {# active position} other {# active positions}}"
+      "activePositions": "{count, plural, one {# active position} other {# active positions}}",
+      "approvalReadyBody": "Approval confirmed on-chain. Click Stake ${symbol} below to complete your stake.",
+      "stakeConfirmedBody": "Your ${symbol} stake is now active on-chain and earning seasonal rewards.",
+      "claimConfirmedBody": "Your accrued rewards have been sent to your wallet.",
+      "unstakeConfirmedBody": "Your position has been unstaked and returned to your wallet.",
+      "restakeConfirmedBody": "Your position has been moved into the current season.",
+      "approvingSig": "Sign approval…",
+      "approvingChain": "Confirming approval…",
+      "stakingSig": "Sign stake…",
+      "stakingChain": "Confirming stake…"
     },
     "activateCta": {
       "title": "Min cap reached — ready to activate",
       "body": "The on-chain minimum has been reached. Any connected wallet can activate the campaign and release the funding escrow.",
       "cta": "Activate campaign",
       "sig": "Sign activation…",
-      "chain": "Confirming on-chain…"
+      "chain": "Confirming on-chain…",
+      "confirmedTitle": "Campaign activated",
+      "confirmedBody": "The campaign is now Active on-chain and the funding escrow has been released."
     },
     "sellBack": {
       "title": "Sell-back queue",
@@ -1129,7 +1140,8 @@
       "depositingSig": "Sign deposit…",
       "depositingChain": "Confirming deposit…",
       "depositConfirmed": "Deposit confirmed.",
-      "viewTx": "View tx"
+      "viewTx": "View tx",
+      "lifecycleConfirmedBody": "On-chain campaign status has been refreshed."
     },
     "sidebar": {
       "stats": "Statistics",
@@ -1622,7 +1634,16 @@
     "setMinCapConfirmed": "Min cap updated",
     "setMinCapFailed": "Update min cap failed",
     "setMaxCapConfirmed": "Max cap updated",
-    "setMaxCapFailed": "Update max cap failed"
+    "setMaxCapFailed": "Update max cap failed",
+    "viewOnExplorer": "View transaction",
+    "dismiss": "Dismiss",
+    "unverifiedTitle": "Transaction submitted — confirmation pending",
+    "unverifiedBody": "The network RPC did not return a receipt in time. Check the explorer before retrying so you do not submit a duplicate transaction.",
+    "checkStatus": "Check on-chain status",
+    "checkingStatus": "Checking…",
+    "allowRetry": "Allow retry anyway",
+    "statusStillPending": "Not confirmed on-chain yet. Check the explorer link before sending another transaction.",
+    "switchNetworkToContinue": "Switch to {network}"
   },
   "landing": {
     "nav": {
@@ -2006,53 +2027,53 @@
         "hintTestnet": "Campaign and treasury activity stream from the Sepolia subgraph."
       }
     },
-      "thesis": {
-        "kicker": "Investment thesis",
-        "title": "Agricultural working capital is still offline. GrowFi makes real productive assets investable onchain.",
-        "items": {
-          "market": "Small and medium growers need seasonal capital before harvest, while investors need transparent exposure to real productive assets.",
-          "protocol": "GrowFi converts each harvest into an auditable onchain campaign with USDC escrow, refunds, staking yield, repayment modules and harvest settlement.",
-          "distribution": "The first wedge is Sicily: high-value crops, strong territorial brands and a producer network that can launch production campaigns one by one."
-        }
+    "thesis": {
+      "kicker": "Investment thesis",
+      "title": "Agricultural working capital is still offline. GrowFi makes real productive assets investable onchain.",
+      "items": {
+        "market": "Small and medium growers need seasonal capital before harvest, while investors need transparent exposure to real productive assets.",
+        "protocol": "GrowFi converts each harvest into an auditable onchain campaign with USDC escrow, refunds, staking yield, repayment modules and harvest settlement.",
+        "distribution": "The first wedge is Sicily: high-value crops, strong territorial brands and a producer network that can launch production campaigns one by one."
+      }
+    },
+    "fees": {
+      "kicker": "Protocol economics",
+      "title": "The fee schedule is explicit per flow.",
+      "body": "GrowFi does not have one generic 2% fee. Primary campaign buys, harvest settlement, repayment and ecommerce are separate flows with separate mechanics.",
+      "headers": {
+        "flow": "Flow",
+        "percent": "Rate",
+        "applies": "When it applies",
+        "route": "Destination / note"
       },
-      "fees": {
-        "kicker": "Protocol economics",
-        "title": "The fee schedule is explicit per flow.",
-        "body": "GrowFi does not have one generic 2% fee. Primary campaign buys, harvest settlement, repayment and ecommerce are separate flows with separate mechanics.",
-        "headers": {
-          "flow": "Flow",
-          "percent": "Rate",
-          "applies": "When it applies",
-          "route": "Destination / note"
+      "rows": {
+        "campaignBuy": {
+          "flow": "Campaign buy",
+          "percent": "3%",
+          "applies": "Every primary buy through Campaign.buy.",
+          "route": "Sent to the FeeSplitter; the campaign receives the net 97%."
         },
-        "rows": {
-          "campaignBuy": {
-            "flow": "Campaign buy",
-            "percent": "3%",
-            "applies": "Every primary buy through Campaign.buy.",
-            "route": "Sent to the FeeSplitter; the campaign receives the net 97%."
-          },
-          "harvestDeposit": {
-            "flow": "Harvest USDC deposit",
-            "percent": "2%",
-            "applies": "Producer-funded harvest settlement deposits.",
-            "route": "2% to the FeeSplitter, 98% to the holder pool."
-          },
-          "repayment": {
-            "flow": "Repayment redeem",
-            "percent": "2%",
-            "applies": "Early-exit repayment payouts.",
-            "route": "Deducted from gross payout before the holder receives the net."
-          },
-          "ecommerce": {
-            "flow": "Shop / ecommerce",
-            "percent": "3%",
-            "applies": "Every on-chain SKU purchase.",
-            "route": "Global protocol setting from the factory; producers cannot change it."
-          }
+        "harvestDeposit": {
+          "flow": "Harvest USDC deposit",
+          "percent": "2%",
+          "applies": "Producer-funded harvest settlement deposits.",
+          "route": "2% to the FeeSplitter, 98% to the holder pool."
+        },
+        "repayment": {
+          "flow": "Repayment redeem",
+          "percent": "2%",
+          "applies": "Early-exit repayment payouts.",
+          "route": "Deducted from gross payout before the holder receives the net."
+        },
+        "ecommerce": {
+          "flow": "Shop / ecommerce",
+          "percent": "3%",
+          "applies": "Every on-chain SKU purchase.",
+          "route": "Global protocol setting from the factory; producers cannot change it."
         }
-      },
-      "milestones": {
+      }
+    },
+    "milestones": {
       "kicker": "What is live",
       "title": "The investor story is now a production mainnet rollout.",
       "titleTestnet": "The investor story can be tested end-to-end on Sepolia.",

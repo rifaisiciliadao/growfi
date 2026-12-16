@@ -1,7 +1,9 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
+import { useQueryClient } from "@tanstack/react-query";
+import { readContract } from "@wagmi/core";
 import {
   useAccount,
   useReadContract,
@@ -9,11 +11,20 @@ import {
   useWriteContract,
 } from "wagmi";
 import { formatUnits, parseUnits, type Address } from "viem";
-import { abis } from "@/contracts";
+import { config } from "@/app/providers";
+import { abis, CHAIN_ID } from "@/contracts";
 import { erc20Abi } from "@/contracts/erc20";
 import { Spinner } from "./Spinner";
+import { TxConfirmedBanner, TxUnverifiedBanner } from "./TxFeedbackBanner";
 import { useTxNotify } from "@/lib/useTxNotify";
+import { useExpectedChain } from "@/lib/useExpectedChain";
 import { waitForTx } from "@/lib/waitForTx";
+import {
+  confirmTxWithReconciliation,
+  isUserRejection,
+  shortenTxError,
+  TxStatusUnverifiedError,
+} from "@/lib/txLifecycle";
 import {
   isSocialVerificationActive,
   useBatchProducerProfiles,
@@ -28,6 +39,7 @@ interface Props {
   stakingVault: Address;
   yieldToken: Address;
   seasonDuration: bigint; // in seconds
+  onMutated?: () => Promise<void> | void;
 }
 
 type Position = {
@@ -39,7 +51,18 @@ type Position = {
   earned: bigint;
 };
 
+type StakeActionKind = "approve" | "stake" | "claim" | "unstake" | "restake";
+
+type UnverifiedStakeTx = {
+  kind: StakeActionKind;
+  hash: `0x${string}`;
+  verifyOnChain: () => Promise<boolean>;
+  targetAmount?: bigint;
+  prevPositionCount?: number;
+};
+
 const stakingAbi = abis.StakingVault as never;
+const WAGMI_CHAIN_ID = CHAIN_ID as never;
 
 export function StakingPanel({
   campaignAddress,
@@ -47,19 +70,31 @@ export function StakingPanel({
   stakingVault,
   yieldToken,
   seasonDuration,
+  onMutated,
 }: Props) {
   const t = useTranslations("detail.stake");
   const tx = useTranslations("tx");
   const notify = useTxNotify();
+  const queryClient = useQueryClient();
   const { address: user, isConnected } = useAccount();
+  const { expectedChain, isSwitching, isWrongChain, switchToExpectedChain } =
+    useExpectedChain();
 
   type TxPhase = "sig" | "chain";
+  const inFlightRef = useRef(false);
   const [pending, setPending] = useState<{
-    kind: "approve" | "stake" | "claim" | "unstake" | "restake";
+    kind: StakeActionKind;
     phase: TxPhase;
   } | null>(null);
   const [stakeAmount, setStakeAmount] = useState("");
   const [txError, setTxError] = useState<string | null>(null);
+  const [lastSuccess, setLastSuccess] = useState<{
+    kind: StakeActionKind;
+    hash: `0x${string}`;
+  } | null>(null);
+  const [unverifiedTx, setUnverifiedTx] = useState<UnverifiedStakeTx | null>(null);
+  const [checkingStatus, setCheckingStatus] = useState(false);
+  const [unverifiedNote, setUnverifiedNote] = useState<string | null>(null);
 
   const { writeContractAsync } = useWriteContract();
 
@@ -67,17 +102,30 @@ export function StakingPanel({
   const { data: positionIds, refetch: refetchIds } = useReadContract({
     address: stakingVault,
     abi: stakingAbi,
+    chainId: WAGMI_CHAIN_ID,
     functionName: "getPositions",
     args: user ? [user] : undefined,
     query: { enabled: !!user, refetchInterval: 10_000 },
-  }) as { data: bigint[] | undefined; refetch: () => void };
+  }) as { data: bigint[] | undefined; refetch: () => Promise<unknown> };
 
   // 2) For each id, read position struct + earned
   const positionContracts = useMemo(() => {
     if (!positionIds) return [];
     return positionIds.flatMap((id) => [
-      { address: stakingVault, abi: stakingAbi, functionName: "positions", args: [id] },
-      { address: stakingVault, abi: stakingAbi, functionName: "earned", args: [id] },
+      {
+        address: stakingVault,
+        abi: stakingAbi,
+        chainId: WAGMI_CHAIN_ID,
+        functionName: "positions",
+        args: [id],
+      },
+      {
+        address: stakingVault,
+        abi: stakingAbi,
+        chainId: WAGMI_CHAIN_ID,
+        functionName: "earned",
+        args: [id],
+      },
     ]);
   }, [positionIds, stakingVault]);
 
@@ -113,17 +161,29 @@ export function StakingPanel({
   const { data: balAllow, refetch: refetchBalAllow } = useReadContracts({
     contracts: user
       ? [
-          { address: campaignToken, abi: erc20Abi, functionName: "balanceOf", args: [user] },
           {
             address: campaignToken,
             abi: erc20Abi,
+            chainId: WAGMI_CHAIN_ID,
+            functionName: "balanceOf",
+            args: [user],
+          },
+          {
+            address: campaignToken,
+            abi: erc20Abi,
+            chainId: WAGMI_CHAIN_ID,
             functionName: "allowance",
             args: [user, stakingVault],
           },
-          { address: campaignToken, abi: erc20Abi, functionName: "symbol" },
+          {
+            address: campaignToken,
+            abi: erc20Abi,
+            chainId: WAGMI_CHAIN_ID,
+            functionName: "symbol",
+          },
         ]
       : [],
-    query: { enabled: !!user },
+    query: { enabled: !!user, refetchInterval: 10_000 },
   });
 
   const balance = (balAllow?.[0]?.result as bigint) ?? 0n;
@@ -134,34 +194,43 @@ export function StakingPanel({
   const { data: yieldSymbolRaw } = useReadContract({
     address: yieldToken,
     abi: erc20Abi,
+    chainId: WAGMI_CHAIN_ID,
     functionName: "symbol",
   });
   const yieldSymbol = (yieldSymbolRaw as string | undefined) ?? "YIELD";
 
   // 4) Current season for restake eligibility + active-season guard
-  const { data: currentSeasonId } = useReadContract({
+  const { data: currentSeasonId, refetch: refetchSeasonId } = useReadContract({
     address: stakingVault,
     abi: stakingAbi,
+    chainId: WAGMI_CHAIN_ID,
     functionName: "currentSeasonId",
-  }) as { data: bigint | undefined };
+    query: { refetchInterval: 10_000 },
+  }) as { data: bigint | undefined; refetch: () => Promise<unknown> };
 
   // Season struct layout (StakingVault.Season):
   //   0 startTime, 1 endTime, 2 totalYieldMinted, 3 rewardPerTokenAtEnd,
   //   4 totalYieldOwed, 5 active, 6 existed.
   // Pre-flight check avoids submitting stake txs that will revert with
   // NoActiveSeason — the contract rejects stakes when no season is running.
-  const { data: currentSeasonData, isLoading: seasonLoading } = useReadContract(
-    {
-      address: stakingVault,
-      abi: stakingAbi,
-      functionName: "seasons",
-      args:
-        currentSeasonId !== undefined && currentSeasonId > 0n
-          ? [currentSeasonId]
-          : undefined,
-      query: { enabled: currentSeasonId !== undefined && currentSeasonId > 0n },
+  const {
+    data: currentSeasonData,
+    isLoading: seasonLoading,
+    refetch: refetchSeasonData,
+  } = useReadContract({
+    address: stakingVault,
+    abi: stakingAbi,
+    chainId: WAGMI_CHAIN_ID,
+    functionName: "seasons",
+    args:
+      currentSeasonId !== undefined && currentSeasonId > 0n
+        ? [currentSeasonId]
+        : undefined,
+    query: {
+      enabled: currentSeasonId !== undefined && currentSeasonId > 0n,
+      refetchInterval: 10_000,
     },
-  ) as {
+  }) as {
     data:
       | readonly [
           bigint, // startTime
@@ -174,7 +243,9 @@ export function StakingPanel({
         ]
       | undefined;
     isLoading: boolean;
+    refetch: () => Promise<unknown>;
   };
+
   const seasonActive =
     currentSeasonId !== undefined &&
     currentSeasonId > 0n &&
@@ -186,7 +257,6 @@ export function StakingPanel({
     currentSeasonId !== undefined &&
     (currentSeasonId === 0n || !seasonLoading);
   const showNoSeasonBanner = seasonDataResolved && !seasonActive;
-
 
   const stakeAmountWei = useMemo(() => {
     if (!stakeAmount || Number(stakeAmount) <= 0) return 0n;
@@ -205,90 +275,336 @@ export function StakingPanel({
   const tooManyPositions = activePositionCount >= MAX_POSITIONS_PER_USER;
   const canStake =
     isConnected &&
+    !isWrongChain &&
     stakeAmountWei > 0n &&
     stakeAmountWei <= balance &&
     seasonActive &&
-    !tooManyPositions;
+    !tooManyPositions &&
+    unverifiedTx === null;
 
-  /**
-   * Imperative tx flow: sig → chain → refetch → done. Each stage updates
-   * `pending` so the button shows an accurate label + spinner throughout.
-   * If the wallet signature or the on-chain receipt fails, we surface the
-   * error (except for "user rejected" which stays silent).
-   */
-  const runTx = async (
-    kind: "approve" | "stake" | "claim" | "unstake" | "restake",
-    args: Parameters<typeof writeContractAsync>[0],
-  ) => {
-    setTxError(null);
-    setPending({ kind, phase: "sig" });
-    try {
-      const hash = await writeContractAsync(args);
-      setPending({ kind, phase: "chain" });
-      const r = await waitForTx(hash);
-      if (r.status !== "success") throw new Error("Transaction reverted on-chain");
-      refetchIds();
-      refetchPositions();
-      refetchBalAllow();
-      if (kind === "stake") setStakeAmount("");
-      notify.success(tx(`${successKey(kind)}Confirmed`), hash);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (!/user (rejected|denied)/i.test(msg)) setTxError(msg);
-      notify.error(tx(`${successKey(kind)}Failed`), err);
-      console.error(err);
-    } finally {
-      setPending(null);
-    }
-  };
+  const refetchAll = useCallback(async () => {
+    await Promise.allSettled([
+      refetchBalAllow(),
+      refetchIds(),
+      refetchPositions(),
+      refetchSeasonId(),
+      refetchSeasonData(),
+      queryClient.invalidateQueries({
+        queryKey: ["subgraph", "stakers", campaignAddress.toLowerCase()],
+      }),
+      Promise.resolve(onMutated?.()),
+    ]);
+  }, [
+    campaignAddress,
+    onMutated,
+    queryClient,
+    refetchBalAllow,
+    refetchIds,
+    refetchPositions,
+    refetchSeasonData,
+    refetchSeasonId,
+  ]);
 
-  function successKey(kind: "approve" | "stake" | "claim" | "unstake" | "restake") {
+  function successKey(kind: StakeActionKind) {
     if (kind === "approve") return "approval" as const;
     if (kind === "claim") return "claimYield" as const;
     return kind;
   }
 
+  function successBody(kind: StakeActionKind) {
+    if (kind === "approve") return t("approvalReadyBody", { symbol });
+    if (kind === "stake") return t("stakeConfirmedBody", { symbol });
+    if (kind === "claim") return t("claimConfirmedBody");
+    if (kind === "unstake") return t("unstakeConfirmedBody");
+    return t("restakeConfirmedBody");
+  }
+
+  // Auto-resolve an unverified tx banner if background polling confirms the
+  // expected on-chain transition.
+  useEffect(() => {
+    if (!unverifiedTx) return;
+    const approveConfirmed =
+      unverifiedTx.kind === "approve" &&
+      unverifiedTx.targetAmount !== undefined &&
+      allowance >= unverifiedTx.targetAmount;
+    const stakeConfirmed =
+      unverifiedTx.kind === "stake" &&
+      unverifiedTx.prevPositionCount !== undefined &&
+      (positionIds?.length ?? 0) > unverifiedTx.prevPositionCount;
+
+    if (approveConfirmed || stakeConfirmed) {
+      const { kind, hash } = unverifiedTx;
+      setUnverifiedTx(null);
+      setUnverifiedNote(null);
+      setLastSuccess({ kind, hash });
+      if (kind === "stake") setStakeAmount("");
+      notify.success(tx(`${successKey(kind)}Confirmed`), hash);
+      void refetchAll();
+    }
+  }, [allowance, notify, positionIds, refetchAll, tx, unverifiedTx]);
+
+  const handleCheckUnverified = async () => {
+    if (!unverifiedTx || checkingStatus) return;
+    setCheckingStatus(true);
+    setUnverifiedNote(null);
+    try {
+      const confirmed = await unverifiedTx.verifyOnChain();
+      await refetchAll();
+      if (confirmed) {
+        const { kind, hash } = unverifiedTx;
+        setUnverifiedTx(null);
+        setLastSuccess({ kind, hash });
+        if (kind === "stake") setStakeAmount("");
+        notify.success(tx(`${successKey(kind)}Confirmed`), hash);
+      } else {
+        setUnverifiedNote(tx("statusStillPending"));
+      }
+    } catch {
+      setUnverifiedNote(tx("statusStillPending"));
+    } finally {
+      setCheckingStatus(false);
+    }
+  };
+
+  /**
+   * Imperative tx flow: sig → chain → on-chain reconciliation → await refetch → done.
+   * Guards against double submission and verifies actual on-chain state when
+   * receipt polling fails transiently or a Smart Account / Gas Station relayer
+   * executes the transaction.
+   */
+  const runTx = async (
+    kind: StakeActionKind,
+    args: Parameters<typeof writeContractAsync>[0],
+    opts: {
+      verifyOnChain: () => Promise<boolean>;
+      targetAmount?: bigint;
+      prevPositionCount?: number;
+    },
+  ) => {
+    if (inFlightRef.current || pending !== null || unverifiedTx !== null) {
+      return;
+    }
+    if (isWrongChain) {
+      try {
+        await switchToExpectedChain();
+      } catch (err) {
+        if (!isUserRejection(err)) setTxError(shortenTxError(err));
+      }
+      return;
+    }
+
+    inFlightRef.current = true;
+    setTxError(null);
+    setLastSuccess(null);
+    setUnverifiedNote(null);
+    setPending({ kind, phase: "sig" });
+    try {
+      const hash = await writeContractAsync({
+        ...args,
+        chainId: WAGMI_CHAIN_ID,
+      });
+      setPending({ kind, phase: "chain" });
+      await confirmTxWithReconciliation({
+        hash,
+        waitReceipt: (txHash, signal) => waitForTx(txHash, { signal }),
+        verifyOnChain: opts.verifyOnChain,
+        onSynced: refetchAll,
+      });
+      if (kind === "stake") setStakeAmount("");
+      setLastSuccess({ kind, hash });
+      notify.success(tx(`${successKey(kind)}Confirmed`), hash);
+    } catch (err) {
+      if (err instanceof TxStatusUnverifiedError) {
+        setUnverifiedTx({
+          kind,
+          hash: err.hash,
+          verifyOnChain: opts.verifyOnChain,
+          targetAmount: opts.targetAmount,
+          prevPositionCount: opts.prevPositionCount,
+        });
+        setTxError(null);
+        notify.info(tx("unverifiedTitle"), tx("unverifiedBody"));
+      } else if (!isUserRejection(err)) {
+        setTxError(shortenTxError(err));
+        notify.error(tx(`${successKey(kind)}Failed`), err);
+      }
+      console.error(err);
+    } finally {
+      inFlightRef.current = false;
+      setPending(null);
+    }
+  };
+
   const pendingKind = pending?.kind ?? null;
+  const pendingPhase = pending?.phase ?? null;
+  const actionsLocked = pendingKind !== null || unverifiedTx !== null || isSwitching;
 
-  const handleApprove = () =>
-    runTx("approve", {
-      address: campaignToken,
-      abi: erc20Abi,
-      functionName: "approve",
-      args: [stakingVault, stakeAmountWei],
-    });
+  const handleApprove = () => {
+    if (!user || stakeAmountWei <= 0n) return;
+    const targetAmount = stakeAmountWei;
+    return runTx(
+      "approve",
+      {
+        address: campaignToken,
+        abi: erc20Abi,
+        functionName: "approve",
+        args: [stakingVault, targetAmount],
+      },
+      {
+        targetAmount,
+        verifyOnChain: async () => {
+          const currentAllowance = (await readContract(config, {
+            address: campaignToken,
+            abi: erc20Abi,
+            chainId: WAGMI_CHAIN_ID,
+            functionName: "allowance",
+            args: [user, stakingVault],
+          })) as bigint;
+          return currentAllowance >= targetAmount;
+        },
+      },
+    );
+  };
 
-  const handleStake = () =>
-    runTx("stake", {
-      address: stakingVault,
-      abi: stakingAbi,
-      functionName: "stake",
-      args: [stakeAmountWei],
-    });
+  const handleStake = () => {
+    if (!user || stakeAmountWei <= 0n) return;
+    const targetAmount = stakeAmountWei;
+    const prevPositionCount = positionIds?.length ?? 0;
+    return runTx(
+      "stake",
+      {
+        address: stakingVault,
+        abi: stakingAbi,
+        functionName: "stake",
+        args: [targetAmount],
+      },
+      {
+        targetAmount,
+        prevPositionCount,
+        verifyOnChain: async () => {
+          const latestIds = (await readContract(config, {
+            address: stakingVault,
+            abi: stakingAbi,
+            chainId: WAGMI_CHAIN_ID,
+            functionName: "getPositions",
+            args: [user],
+          })) as bigint[];
+          return latestIds.length > prevPositionCount;
+        },
+      },
+    );
+  };
 
-  const handleClaim = (positionId: bigint) =>
-    runTx("claim", {
-      address: stakingVault,
-      abi: stakingAbi,
-      functionName: "claimYield",
-      args: [positionId],
-    });
+  const handleClaim = async (pos: Position) => {
+    if (!user) return;
+    let prevYieldBalance: bigint | null = null;
+    if (pos.earned > 0n) {
+      try {
+        prevYieldBalance = (await readContract(config, {
+          address: yieldToken,
+          abi: erc20Abi,
+          chainId: WAGMI_CHAIN_ID,
+          functionName: "balanceOf",
+          args: [user],
+        })) as bigint;
+      } catch {
+        prevYieldBalance = null;
+      }
+    }
+    return runTx(
+      "claim",
+      {
+        address: stakingVault,
+        abi: stakingAbi,
+        functionName: "claimYield",
+        args: [pos.id],
+      },
+      {
+        verifyOnChain: async () => {
+          if (prevYieldBalance === null) return false;
+          const latestYieldBalance = (await readContract(config, {
+            address: yieldToken,
+            abi: erc20Abi,
+            chainId: WAGMI_CHAIN_ID,
+            functionName: "balanceOf",
+            args: [user],
+          })) as bigint;
+          return latestYieldBalance > prevYieldBalance;
+        },
+      },
+    );
+  };
 
   const handleUnstake = (positionId: bigint) =>
-    runTx("unstake", {
-      address: stakingVault,
-      abi: stakingAbi,
-      functionName: "unstake",
-      args: [positionId],
-    });
+    runTx(
+      "unstake",
+      {
+        address: stakingVault,
+        abi: stakingAbi,
+        functionName: "unstake",
+        args: [positionId],
+      },
+      {
+        verifyOnChain: async () => {
+          const latestPos = (await readContract(config, {
+            address: stakingVault,
+            abi: stakingAbi,
+            chainId: WAGMI_CHAIN_ID,
+            functionName: "positions",
+            args: [positionId],
+          })) as readonly [Address, bigint, bigint, bigint, bigint, boolean];
+          return latestPos[5] === false;
+        },
+      },
+    );
 
-  const handleRestake = (positionId: bigint) =>
-    runTx("restake", {
-      address: stakingVault,
-      abi: stakingAbi,
-      functionName: "restake",
-      args: [positionId],
-    });
+  const handleRestake = (positionId: bigint) => {
+    const targetSeasonId = currentSeasonId;
+    return runTx(
+      "restake",
+      {
+        address: stakingVault,
+        abi: stakingAbi,
+        functionName: "restake",
+        args: [positionId],
+      },
+      {
+        verifyOnChain: async () => {
+          if (targetSeasonId === undefined) return false;
+          const latestPos = (await readContract(config, {
+            address: stakingVault,
+            abi: stakingAbi,
+            chainId: WAGMI_CHAIN_ID,
+            functionName: "positions",
+            args: [positionId],
+          })) as readonly [Address, bigint, bigint, bigint, bigint, boolean];
+          return latestPos[4] === targetSeasonId;
+        },
+      },
+    );
+  };
+
+  const approveButtonLabel =
+    pendingKind === "approve"
+      ? pendingPhase === "sig"
+        ? t("approvingSig")
+        : t("approvingChain")
+      : isWrongChain
+        ? tx("switchNetworkToContinue", { network: expectedChain.name })
+        : t("approveToStake", { symbol });
+
+  const stakeButtonLabel =
+    pendingKind === "stake"
+      ? pendingPhase === "sig"
+        ? t("stakingSig")
+        : t("stakingChain")
+      : isWrongChain
+        ? tx("switchNetworkToContinue", { network: expectedChain.name })
+        : !isConnected
+          ? t("connectFirst")
+          : stakeAmountWei > balance
+            ? t("insufficientBalance")
+            : t("newStake", { symbol });
 
   return (
     <div className="bg-surface-container-lowest rounded-2xl p-8 border border-outline-variant/15">
@@ -321,6 +637,30 @@ export function StakingPanel({
         </div>
       )}
 
+      {lastSuccess && (
+        <TxConfirmedBanner
+          title={tx(`${successKey(lastSuccess.kind)}Confirmed`)}
+          body={successBody(lastSuccess.kind)}
+          hash={lastSuccess.hash}
+          onDismiss={() => setLastSuccess(null)}
+          className="mb-4"
+        />
+      )}
+
+      {unverifiedTx && (
+        <TxUnverifiedBanner
+          hash={unverifiedTx.hash}
+          checking={checkingStatus}
+          statusNote={unverifiedNote}
+          onCheckStatus={handleCheckUnverified}
+          onAllowRetry={() => {
+            setUnverifiedTx(null);
+            setUnverifiedNote(null);
+          }}
+          className="mb-4"
+        />
+      )}
+
       {txError && (
         <div className="bg-red-50 border border-red-200 text-error rounded-xl p-3 mb-4 text-xs break-words">
           {txError}
@@ -334,8 +674,10 @@ export function StakingPanel({
             {t("newStakeAmount")}
           </label>
           <button
+            type="button"
             onClick={() => setStakeAmount(formatUnits(balance, 18))}
-            className="inline-flex items-center min-h-[32px] px-2 -mx-2 text-xs text-on-surface-variant hover:text-primary transition-colors"
+            disabled={actionsLocked}
+            className="inline-flex items-center min-h-[32px] px-2 -mx-2 text-xs text-on-surface-variant hover:text-primary transition-colors disabled:opacity-50"
           >
             {t("availableBalance", {
               amount: Number(formatUnits(balance, 18)).toFixed(2),
@@ -348,8 +690,9 @@ export function StakingPanel({
             type="number"
             value={stakeAmount}
             onChange={(e) => setStakeAmount(e.target.value)}
+            disabled={actionsLocked}
             placeholder="0.00"
-            className="bg-transparent border-none outline-none text-3xl font-bold text-on-surface w-full p-0 focus:ring-0"
+            className="bg-transparent border-none outline-none text-3xl font-bold text-on-surface w-full p-0 focus:ring-0 disabled:opacity-60"
           />
           <div className="bg-surface-container-highest rounded-full px-3 py-1 ml-2">
             <span className="text-sm font-semibold text-on-surface">
@@ -357,31 +700,35 @@ export function StakingPanel({
             </span>
           </div>
         </div>
-        {needsApproval ? (
+        {isWrongChain ? (
           <button
+            type="button"
+            onClick={() => void switchToExpectedChain()}
+            disabled={!isConnected || actionsLocked}
+            className="w-full regen-gradient text-white rounded-xl h-12 font-semibold hover:opacity-90 transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+          >
+            {isSwitching && <Spinner size={18} />}
+            {tx("switchNetworkToContinue", { network: expectedChain.name })}
+          </button>
+        ) : needsApproval ? (
+          <button
+            type="button"
             onClick={handleApprove}
-            disabled={!canStake || pendingKind !== null}
+            disabled={!canStake || actionsLocked}
             className="w-full regen-gradient text-white rounded-xl h-12 font-semibold hover:opacity-90 transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
           >
             {pendingKind === "approve" && <Spinner size={18} />}
-            {pendingKind === "approve"
-              ? t("approving")
-              : t("approveToStake", { symbol })}
+            {approveButtonLabel}
           </button>
         ) : (
           <button
+            type="button"
             onClick={handleStake}
-            disabled={!canStake || pendingKind !== null}
+            disabled={!canStake || actionsLocked}
             className="w-full regen-gradient text-white rounded-xl h-12 font-semibold hover:opacity-90 transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
           >
             {pendingKind === "stake" && <Spinner size={18} />}
-            {pendingKind === "stake"
-              ? t("staking")
-              : !isConnected
-                ? t("connectFirst")
-                : stakeAmountWei > balance
-                  ? t("insufficientBalance")
-                  : t("newStake", { symbol })}
+            {stakeButtonLabel}
           </button>
         )}
       </div>
@@ -402,9 +749,10 @@ export function StakingPanel({
               seasonDuration={seasonDuration}
               currentSeasonId={currentSeasonId}
               pendingKind={pendingKind}
-              onClaim={() => handleClaim(pos.id)}
-              onUnstake={() => handleUnstake(pos.id)}
-              onRestake={() => handleRestake(pos.id)}
+              actionsLocked={actionsLocked || isWrongChain}
+              onClaim={() => void handleClaim(pos)}
+              onUnstake={() => void handleUnstake(pos.id)}
+              onRestake={() => void handleRestake(pos.id)}
             />
           ))}
         </div>
@@ -520,6 +868,7 @@ function PositionCard({
   seasonDuration,
   currentSeasonId,
   pendingKind,
+  actionsLocked,
   onClaim,
   onUnstake,
   onRestake,
@@ -530,6 +879,7 @@ function PositionCard({
   seasonDuration: bigint;
   currentSeasonId: bigint | undefined;
   pendingKind: string | null;
+  actionsLocked: boolean;
   onClaim: () => void;
   onUnstake: () => void;
   onRestake: () => void;
@@ -547,7 +897,7 @@ function PositionCard({
   const isStalePosition =
     currentSeasonId !== undefined && pos.seasonId !== currentSeasonId;
 
-  const locked = pendingKind !== null;
+  const locked = actionsLocked;
 
   return (
     <div className="bg-surface-container-low rounded-xl p-5 border border-outline-variant/15">
@@ -602,6 +952,7 @@ function PositionCard({
 
       <div className="flex gap-2">
         <button
+          type="button"
           onClick={onClaim}
           disabled={locked || pos.earned === 0n}
           className="flex-1 bg-primary text-white rounded-full py-2.5 text-sm font-semibold hover:opacity-90 transition disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
@@ -611,6 +962,7 @@ function PositionCard({
         </button>
         {isStalePosition && (
           <button
+            type="button"
             onClick={onRestake}
             disabled={locked}
             className="flex-1 bg-surface-container-high text-on-surface rounded-full py-2.5 text-sm font-semibold hover:bg-surface-container-highest transition disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
@@ -620,6 +972,7 @@ function PositionCard({
           </button>
         )}
         <button
+          type="button"
           onClick={onUnstake}
           disabled={locked}
           className="flex-1 bg-transparent border border-outline-variant text-on-surface-variant rounded-full py-2.5 text-sm font-semibold hover:bg-surface-container-low transition disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
